@@ -79,9 +79,9 @@ src-git engarde https://github.com/porech/openwrt-engarde.git;v2
 ```
 
 ```sh
-./scripts/feeds update packages luci engarde
+./scripts/feeds update base packages luci engarde
 ./scripts/feeds install -a -p engarde
-./scripts/feeds install bash coreutils-stat luci-base
+./scripts/feeds install bash coreutils-stat wireguard-tools ip-full luci-base
 make menuconfig
 make package/engarde/compile package/luci-app-engarde/compile NO_DEPS=1 V=s
 ```
