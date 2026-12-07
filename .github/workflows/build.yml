@@ -1,56 +1,44 @@
-name: Build and Deploy OpenWrt Packages
-
+name: Build Engarde v2 OpenWrt packages
 on:
   push:
-    branches: [main]
+    branches: [v2]
+  pull_request:
+    branches: [v2]
+  workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 jobs:
   frontend:
     runs-on: ubuntu-latest
-    outputs:
-      engarde-hash: ${{ steps.engarde-version.outputs.hash }}
     steps:
-      - name: Checkout engarde source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - id: source
+        run: sed -n 's/^ENGARDE_REV:=/ref=/p' engarde/Makefile >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
         with:
           repository: porech/engarde
-          path: engarde-src
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+          ref: ${{ steps.source.outputs.ref }}
+          path: upstream
+      - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-
-      - name: Build frontend
-        run: |
-          cd engarde-src
-          make frontend
-
-      - name: Get engarde commit hash
-        id: engarde-version
-        run: |
-          cd engarde-src
-          echo "hash=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Upload frontend assets
-        uses: actions/upload-artifact@v4
+          node-version: '22.21.0'
+      - run: make -C upstream frontend
+      - uses: actions/upload-artifact@v4
         with:
           name: frontend-assets
-          path: engarde-src/internal/assets/browser/
+          path: upstream/internal/assets/browser/
+          retention-days: 1
 
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: frontend
     strategy:
       fail-fast: false
       matrix:
         openwrt:
-          - version: "24.10.6"
+          - version: "24.10.8"
             branch: "24.10"
             pkg_format: ipk
           - version: "25.12.2"
@@ -68,190 +56,53 @@ jobs:
             subtarget: cortexa7
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download frontend assets
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.3'
+          cache: false
+      - uses: actions/download-artifact@v4
         with:
           name: frontend-assets
-          path: frontend-assets
-
-      - name: Determine SDK filename
-        id: sdk-name
+          path: /tmp/frontend-assets
+      - name: Prepare the OpenWrt SDK
+        env:
+          BASE: https://downloads.openwrt.org/releases/${{ matrix.openwrt.version }}/targets/${{ matrix.arch.target }}/${{ matrix.arch.subtarget }}
         run: |
-          VERSION="${{ matrix.openwrt.version }}"
-          TARGET="${{ matrix.arch.target }}"
-          SUBTARGET="${{ matrix.arch.subtarget }}"
-          BASE_URL="https://downloads.openwrt.org/releases/${VERSION}/targets/${TARGET}/${SUBTARGET}"
-          SDK_FILE=$(curl -sL "${BASE_URL}/sha256sums" | grep -oE 'openwrt-sdk-[^ ]+\.tar\.[a-z]+' | head -1)
-          if [ -z "$SDK_FILE" ]; then
-            echo "ERROR: Could not find SDK for ${VERSION} ${TARGET}/${SUBTARGET}"
-            exit 1
-          fi
-          echo "url=${BASE_URL}/${SDK_FILE}" >> "$GITHUB_OUTPUT"
-          echo "file=${SDK_FILE}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache OpenWrt SDK
-        uses: actions/cache@v4
-        id: cache-sdk
-        with:
-          path: sdk.tar.*
-          key: openwrt-sdk-${{ matrix.openwrt.version }}-${{ matrix.arch.target }}-${{ matrix.arch.subtarget }}
-
-      - name: Download OpenWrt SDK
-        if: steps.cache-sdk.outputs.cache-hit != 'true'
-        run: |
-          wget -q "${{ steps.sdk-name.outputs.url }}" -O "${{ steps.sdk-name.outputs.file }}"
-
-      - name: Extract SDK
-        run: |
-          mkdir -p /tmp/sdk
-          tar xf ${{ steps.sdk-name.outputs.file }} --strip-components=1 -C /tmp/sdk
-
-      - name: Configure feeds
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "$BASE/sha256sums" > sums
+          awk '$2 ~ /openwrt-sdk-.*Linux-x86_64.tar.zst$/ { print }' sums > sdk.sha256
+          test "$(wc -l < sdk.sha256)" -eq 1
+          sdk=$(awk '{sub(/^\*/, "", $2); print $2}' sdk.sha256)
+          curl -fsSL --retry 3 "$BASE/$sdk" -o "$sdk"
+          sha256sum -c sdk.sha256
+          mkdir /tmp/sdk
+          tar xf "$sdk" --strip-components=1 -C /tmp/sdk
+          mv /tmp/frontend-assets /tmp/sdk/
+      - name: Compile the feed
         run: |
           cd /tmp/sdk
           cp feeds.conf.default feeds.conf
-          echo "src-link engarde ${{ github.workspace }}" >> feeds.conf
-          ./scripts/feeds update -a
-          ./scripts/feeds install engarde-client engarde-server luci-app-engarde
-
-      - name: Override PKG_RELEASE and inject engarde version
-        run: |
-          RELEASE=$(git rev-list --count HEAD)
-          sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=${RELEASE}/" /tmp/sdk/feeds/engarde/engarde/Makefile
-          sed -i "s/^PKG_RELEASE:=.*/PKG_RELEASE:=${RELEASE}/" /tmp/sdk/feeds/engarde/luci-app-engarde/Makefile 2>/dev/null || true
-          ENGARDE_HASH="${{ needs.frontend.outputs.engarde-hash }}"
-          sed -i "s/^GO_PKG_LDFLAGS:=.*/GO_PKG_LDFLAGS:=-s -w -X 'main.Version=${ENGARDE_HASH}'/" /tmp/sdk/feeds/engarde/engarde/Makefile
-
-      - name: Build packages
-        env:
-          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
-        run: |
-          cd /tmp/sdk
+          echo "src-link engarde $GITHUB_WORKSPACE" >> feeds.conf
+          ./scripts/feeds update packages luci engarde
+          ./scripts/feeds install -a -p engarde
+          ./scripts/feeds install bash coreutils-stat luci-base
+          printf '%s\n' CONFIG_PACKAGE_engarde-client=m CONFIG_PACKAGE_engarde-server=m CONFIG_PACKAGE_wg-engarde=m CONFIG_PACKAGE_luci-app-engarde=m > .config
           make defconfig
-          # Inject our permanent signing key (defconfig generates an ephemeral one)
-          if [ -n "$APK_SIGNING_KEY" ] && [ "${{ matrix.openwrt.pkg_format }}" = "apk" ]; then
-            echo "$APK_SIGNING_KEY" > /tmp/sdk/private-key.pem
-            openssl ec -in /tmp/sdk/private-key.pem -pubout > /tmp/sdk/public-key.pem 2>/dev/null
-          fi
-          cp -r ${{ github.workspace }}/frontend-assets /tmp/sdk/frontend-assets
-          make package/engarde/compile package/luci-app-engarde/compile V=s -j$(nproc)
-
-      - name: Collect packages and generate index
+          make package/engarde/compile package/luci-app-engarde/compile -j2 V=s
+      - name: Collect installable packages
+        env:
+          EXT: ${{ matrix.openwrt.pkg_format }}
         run: |
-          PKG_EXT="${{ matrix.openwrt.pkg_format }}"
-          mkdir -p packages
-          find /tmp/sdk/bin/ -name "engarde-*.${PKG_EXT}" -exec cp {} packages/ \;
-          find /tmp/sdk/bin/ -name "luci-app-engarde*.${PKG_EXT}" -exec cp {} packages/ \;
-
-          # Generate index using SDK tools while they're available
-          if [ "$PKG_EXT" = "apk" ]; then
-            cd packages
-            /tmp/sdk/staging_dir/host/bin/apk mkndx \
-              --allow-untrusted \
-              --sign /tmp/sdk/private-key.pem \
-              --output packages.adb *.apk
-            cd ..
-          fi
-
-          echo "Collected:"
-          ls -la packages/
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+          mkdir packages
+          for pkg in engarde-client engarde-server wg-engarde luci-app-engarde; do
+            file=$(find /tmp/sdk/bin/packages -type f \( -name "${pkg}_*.$EXT" -o -name "${pkg}-[0-9]*.$EXT" \) -print -quit)
+            test -n "$file"
+            cp "$file" packages/
+          done
+          if [[ "$EXT" == apk ]]; then cp /tmp/sdk/public-key.pem packages/engarde-build.pem; fi
+          (cd packages && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.openwrt.branch }}-${{ matrix.arch.name }}
           path: packages/
-
-  upload:
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: Organize packages by version and architecture
-        run: |
-          for dir in artifacts/packages-*/; do
-            name=$(basename "$dir" | sed 's/packages-//')
-            branch="${name%%-*}"
-            arch="${name#*-}"
-            mkdir -p "repo/${branch}/${arch}"
-            cp "$dir"/* "repo/${branch}/${arch}/" 2>/dev/null || true
-          done
-
-      - name: Generate opkg indexes (24.10)
-        env:
-          USIGN_SEC_KEY: ${{ secrets.USIGN_SEC_KEY }}
-          USIGN_PUB_KEY: ${{ secrets.USIGN_PUB_KEY }}
-        run: |
-          # Install usign
-          sudo apt-get -qq install -y usign 2>/dev/null || {
-            git clone https://git.openwrt.org/project/usign.git /tmp/usign-src
-            cd /tmp/usign-src && cmake . && make && sudo cp usign /usr/local/bin/
-            cd "$OLDPWD"
-          }
-
-          if [ -n "$USIGN_SEC_KEY" ]; then
-            echo "$USIGN_SEC_KEY" > /tmp/usign.sec
-          fi
-
-          # Generate Packages index only for ipk directories
-          for arch_dir in repo/*/*/; do
-            cd "$arch_dir"
-            if ls *.ipk 1>/dev/null 2>&1; then
-              for ipk in *.ipk; do
-                tar -xOf "$ipk" ./control.tar.gz 2>/dev/null | tar xzf - --to-stdout ./control 2>/dev/null || \
-                  tar -xOf "$ipk" ./control.tar.zst 2>/dev/null | zstd -d | tar xf - --to-stdout ./control 2>/dev/null || true
-                echo "Filename: $ipk"
-                echo "Size: $(stat -c %s "$ipk")"
-                echo "SHA256sum: $(sha256sum "$ipk" | cut -d' ' -f1)"
-                echo ""
-              done > Packages
-              gzip -9c Packages > Packages.gz
-              if [ -f /tmp/usign.sec ]; then
-                usign -S -m Packages -s /tmp/usign.sec
-              fi
-            fi
-            # apk directories already have packages.adb from the build step
-            cd "$OLDPWD"
-          done
-
-          rm -f /tmp/usign.sec
-
-      - name: Add public keys to repo
-        env:
-          USIGN_PUB_KEY: ${{ secrets.USIGN_PUB_KEY }}
-          APK_SIGNING_PUB: ${{ secrets.APK_SIGNING_PUB }}
-        run: |
-          # opkg signing key (24.10)
-          if [ -n "$USIGN_PUB_KEY" ]; then
-            echo "$USIGN_PUB_KEY" > repo/engarde-repo.pub
-          fi
-          # apk signing key (25.12)
-          if [ -n "$APK_SIGNING_PUB" ]; then
-            echo "$APK_SIGNING_PUB" > repo/engarde-apk.pem
-          fi
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: repo
-
-  deploy:
-    needs: upload
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    permissions:
-      pages: write
-      id-token: write
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4

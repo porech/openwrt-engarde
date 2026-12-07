@@ -1,0 +1,15 @@
+#!/bin/sh
+# wg-engarde up returns after creating the tunnel. Keep its lifetime tied to procd.
+settings=$1
+profile=$2
+device=${profile##*/}
+device=${device%.conf}
+stopping=0
+trap 'stopping=1' TERM INT
+wg-engarde up --engarde-config "$settings" "$profile" || exit 1
+while [ "$stopping" -eq 0 ] && [ -e "/sys/class/net/$device" ]; do
+	sleep 1 &
+	wait $!
+done
+wg-engarde down "$profile" || exit 1
+[ "$stopping" -eq 1 ]
