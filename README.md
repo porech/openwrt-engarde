@@ -83,7 +83,7 @@ src-git engarde https://github.com/porech/openwrt-engarde.git;v2
 ./scripts/feeds install -a -p engarde
 ./scripts/feeds install bash coreutils-stat luci-base
 make menuconfig
-make package/engarde/compile package/luci-app-engarde/compile V=s
+make package/engarde/compile package/luci-app-engarde/compile NO_DEPS=1 V=s
 ```
 
 Select the required packages in **Network → VPN** and **LuCI → Applications**. A build from source compiles the embedded web manager. The workflow reuses the frontend built once from the same pinned revision.
