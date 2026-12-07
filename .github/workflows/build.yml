@@ -93,7 +93,8 @@ jobs:
           ./scripts/feeds install bash coreutils-stat luci-base
           printf '%s\n' CONFIG_PACKAGE_engarde-client=m CONFIG_PACKAGE_engarde-server=m CONFIG_PACKAGE_wg-engarde=m CONFIG_PACKAGE_luci-app-engarde=m > .config
           make defconfig
-          make package/engarde/compile package/luci-app-engarde/compile -j2 V=s
+          # Runtime dependencies come from the matching OpenWrt release feed.
+          make package/engarde/compile package/luci-app-engarde/compile NO_DEPS=1 -j2 V=s
       - name: Collect installable packages
         env:
           EXT: ${{ matrix.format }}
