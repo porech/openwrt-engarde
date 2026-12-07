@@ -32,29 +32,37 @@ jobs:
           retention-days: 1
 
   build:
+    name: OpenWrt ${{ matrix.version }} / ${{ matrix.arch }}
     runs-on: ubuntu-24.04
     needs: frontend
     strategy:
       fail-fast: false
       matrix:
-        openwrt:
+        include:
           - version: "24.10.8"
-            branch: "24.10"
-            pkg_format: ipk
+            arch: x86_64
+            format: ipk
+            digest: sha256:b28d5e4087dbd3f815a8bf5440a11e54e6bbd3d7400c3729d872e7940a4a77c1
+          - version: "24.10.8"
+            arch: aarch64_generic
+            format: ipk
+            digest: sha256:6e63408098ef89036bd7a49ff70101279affc4db212931a8d528b197f7a48681
+          - version: "24.10.8"
+            arch: arm_cortex-a7_neon-vfpv4
+            format: ipk
+            digest: sha256:510659b80f34308ef78a3019ed085fb87dab02e5f1fa86cfbafea591d1654bf4
           - version: "25.12.2"
-            branch: "25.12"
-            pkg_format: apk
-        arch:
-          - name: x86_64
-            target: x86
-            subtarget: "64"
-          - name: aarch64_generic
-            target: armsr
-            subtarget: armv8
-          - name: arm_cortex-a7_neon-vfpv4
-            target: sunxi
-            subtarget: cortexa7
-
+            arch: x86_64
+            format: apk
+            digest: sha256:62b1c0d2c1e92ed21ee3d10309e6986241723b5ac49e926de0c9700d020d5f41
+          - version: "25.12.2"
+            arch: aarch64_generic
+            format: apk
+            digest: sha256:11f744ed79796f605fb12d1a95092aa2b6effb0c37d561d2fcfe4dc28c119360
+          - version: "25.12.2"
+            arch: arm_cortex-a7_neon-vfpv4
+            format: apk
+            digest: sha256:b3d6530da1ea4885e9618f22ff77fd858a4212a18788040f141f6a5d36af72e4
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -67,17 +75,13 @@ jobs:
           path: /tmp/frontend-assets
       - name: Prepare the OpenWrt SDK
         env:
-          BASE: https://downloads.openwrt.org/releases/${{ matrix.openwrt.version }}/targets/${{ matrix.arch.target }}/${{ matrix.arch.subtarget }}
+          SDK: ghcr.io/openwrt/sdk:${{ matrix.arch }}-${{ matrix.version }}@${{ matrix.digest }}
         run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 "$BASE/sha256sums" > sums
-          awk '$2 ~ /openwrt-sdk-.*Linux-x86_64.tar.zst$/ { print }' sums > sdk.sha256
-          test "$(wc -l < sdk.sha256)" -eq 1
-          sdk=$(awk '{sub(/^\*/, "", $2); print $2}' sdk.sha256)
-          curl -fsSL --retry 3 "$BASE/$sdk" -o "$sdk"
-          sha256sum -c sdk.sha256
+          docker pull "$SDK"
+          container=$(docker create "$SDK")
           mkdir /tmp/sdk
-          tar xf "$sdk" --strip-components=1 -C /tmp/sdk
+          docker cp "$container:/builder/." /tmp/sdk
+          docker rm "$container"
           mv /tmp/frontend-assets /tmp/sdk/
       - name: Compile the feed
         run: |
@@ -92,7 +96,7 @@ jobs:
           make package/engarde/compile package/luci-app-engarde/compile -j2 V=s
       - name: Collect installable packages
         env:
-          EXT: ${{ matrix.openwrt.pkg_format }}
+          EXT: ${{ matrix.format }}
         run: |
           mkdir packages
           for pkg in engarde-client engarde-server wg-engarde luci-app-engarde; do
@@ -104,5 +108,5 @@ jobs:
           (cd packages && sha256sum * > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: packages-${{ matrix.openwrt.branch }}-${{ matrix.arch.name }}
+          name: packages-${{ matrix.version }}-${{ matrix.arch }}
           path: packages/
