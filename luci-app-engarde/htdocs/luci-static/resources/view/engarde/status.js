@@ -168,6 +168,32 @@ function renderServerStatus(instanceName, data) {
 	]);
 }
 
+function renderReplication(groups, previous) {
+	var section = E('div', { 'class': 'cbi-section' }, [E('h4', {}, _('Packet replication'))]);
+	if (!groups.length)
+		section.appendChild(E('em', {}, _('Waiting for a validated path.')));
+	groups.forEach(function (group) {
+		var last = previous.find(function (item) { return item.name === group.name; });
+		var factor = '—';
+		if (last && group.sent > last.sent && group.extraCopies >= last.extraCopies)
+			factor = (1 + (group.extraCopies - last.extraCopies) / (group.sent - last.sent)).toFixed(2) + '×';
+
+		section.appendChild(E('h5', {}, group.name));
+		section.appendChild(E('p', {}, _('Validated paths: %d · Datagrams sent: %d · Additional copies: %d · Recent copies per datagram: %s')
+			.format(group.validated, group.sent, group.extraCopies, factor)));
+		var rows = [E('tr', {}, [_('Path'), _('Address'), _('Validated'), _('TX copies'), _('RX copies')].map(function (v) {
+			return E('th', {}, v);
+		}))];
+		(group.paths || []).forEach(function (path) {
+			rows.push(E('tr', {}, [path.name, path.address, path.validated ? _('Yes') : _('No'), path.tx, path.rx].map(function (v) {
+				return E('td', {}, String(v));
+			})));
+		});
+		section.appendChild(E('table', { 'class': 'table' }, rows));
+	});
+	return section;
+}
+
 return view.extend({
 	load: function () {
 		return callListInstances();
@@ -193,7 +219,7 @@ return view.extend({
 		instances.forEach(function (inst) {
 			var div = E('div', { 'class': 'cbi-section', 'id': 'engarde-status-' + inst.name }, [
 				E('h3', {}, inst.name + ' (' + inst.type + ')'),
-				E('em', {}, inst.enabled ? _('Loading...') : _('Disabled'))
+				E('em', {}, !inst.enabled ? _('Disabled') : inst.has_webmanager ? _('Loading...') : _('Set a web manager port to see traffic statistics.'))
 			]);
 			container.appendChild(div);
 			instanceDivs[inst.name] = { div: div, inst: inst };
@@ -216,7 +242,7 @@ return view.extend({
 								E('h3', {}, inst.name + ' (' + inst.type + ')'),
 								E('span', { 'class': 'label warning' }, _('Unavailable'))
 							]);
-						} else if (inst.type === 'client') {
+						} else if (data.type === 'client') {
 							content = E('div', { 'class': 'cbi-section' }, [
 								E('h3', {}, inst.name + ' (' + inst.type + ')'),
 								renderClientStatus(inst.name, data)
@@ -228,6 +254,10 @@ return view.extend({
 							]);
 						}
 
+						if (Array.isArray(data.replication)) {
+							content.appendChild(renderReplication(data.replication, inst.previousGroups || []));
+							inst.previousGroups = data.replication;
+						}
 						dom.content(div, Array.from(content.childNodes));
 					}).catch(function () {
 						var div = instanceDivs[inst.name].div;

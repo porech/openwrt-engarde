@@ -26,65 +26,35 @@ get_webmanager_url() {
 	[ -z "$port" ] && return 1
 
 	# 0.0.0.0 listens on all interfaces but we connect via loopback
-	[ "$addr" = "0.0.0.0" ] && addr="127.0.0.1"
+	case "$addr" in 0.0.0.0) addr=127.0.0.1;; ::) addr='[::1]';; *:*) addr="[$addr]";; esac
 
 	echo "http://${addr}:${port}"
 }
 
-# Build wget auth arguments if credentials are configured
-get_auth_header() {
-	local instance="$1"
-	local username password
-
+# uclient-fetch is the default wget on OpenWrt.
+api_request() {
+	local instance="$1" endpoint="$2" url user password encoded
+	shift 2
+	url="$(get_webmanager_url "$instance")" || {
+		echo '{"error":"web manager not configured"}'
+		return 1
+	}
 	config_load engarde
-	config_get username "$instance" webmanager_username ""
-	config_get password "$instance" webmanager_password ""
-
-	if [ -n "$username" ] && [ -n "$password" ]; then
-		echo "--header=Authorization: Basic $(printf '%s:%s' "$username" "$password" | base64 | tr -d '\n')"
+	config_get user "$instance" webmanager_username
+	config_get password "$instance" webmanager_password
+	if [ -n "$user$password" ]; then
+		# uclient-fetch cannot retry an authenticated POST body after a 401.
+		encoded=$(printf '%s:%s' "$user" "$password" | ucode -l fs -e 'print(b64enc(fs.stdin.read("all")))') || return 1
+		set -- "--header=Authorization: Basic $encoded" "$@"
 	fi
-}
-
-# Perform a GET request to the engarde API
-api_get() {
-	local instance="$1"
-	local endpoint="$2"
-	local url auth_header
-
-	url="$(get_webmanager_url "$instance")" || {
-		echo '{"error":"web manager not configured"}'
-		return 1
-	}
-
-	auth_header="$(get_auth_header "$instance")"
-
-	wget -q -O - -T 3 ${auth_header:+"$auth_header"} "${url}${endpoint}" 2>/dev/null || {
+	wget -q -O - -T 3 "$@" "$url$endpoint" 2>/dev/null || {
 		echo '{"error":"web manager unreachable"}'
 		return 1
 	}
 }
 
-# Perform a POST request with JSON body to the engarde API
-api_post() {
-	local instance="$1"
-	local endpoint="$2"
-	local body="$3"
-	local url auth_header
-
-	url="$(get_webmanager_url "$instance")" || {
-		echo '{"error":"web manager not configured"}'
-		return 1
-	}
-
-	auth_header="$(get_auth_header "$instance")"
-
-	wget -q -O - -T 3 ${auth_header:+"$auth_header"} \
-		--post-data="$body" \
-		"${url}${endpoint}" 2>/dev/null || {
-		echo '{"error":"web manager unreachable"}'
-		return 1
-	}
-}
+api_get() { api_request "$1" "$2"; }
+api_post() { api_request "$1" "$2" "--post-data=$3"; }
 
 # Callback for config_foreach: print an instance as JSON
 _list_first=1
@@ -94,6 +64,8 @@ print_instance() {
 
 	config_get type "$name" type ""
 	config_get_bool enabled "$name" enabled 0
+	[ "$global_enabled" -eq 1 ] || enabled=0
+	case "$type" in managed|client|server) ;; *) return 0;; esac
 	config_get webmanager_port "$name" webmanager_port ""
 
 	[ "$_list_first" -eq 0 ] && echo ","
@@ -108,9 +80,11 @@ print_instance() {
 
 # List all configured instances with their type and enabled status
 do_list_instances() {
+	local global_enabled
 	_list_first=1
 
 	config_load engarde
+	config_get_bool global_enabled global enabled 0
 
 	echo '{"instances":['
 	config_foreach print_instance instance
@@ -126,7 +100,8 @@ case "$1" in
 			"exclude_interface": {"instance": "str", "interface": "str"},
 			"swap_exclusion": {"instance": "str", "interface": "str"},
 			"reset_exclusions": {"instance": "str"},
-			"list_instances": {}
+			"list_instances": {},
+			"list_profiles": {}
 		}'
 		;;
 	call)
@@ -166,6 +141,20 @@ case "$1" in
 				instance="$(echo "$input" | jsonfilter -e '@.instance')"
 				validate_instance "$instance" || { echo '{"error":"invalid instance"}'; exit 1; }
 				api_get "$instance" "/api/v1/reset-exclusions"
+				;;
+			list_profiles)
+				. /usr/share/libubox/jshn.sh
+				json_init
+				json_add_array profiles
+				for path in /etc/wireguard/*.conf; do
+					[ -f "$path" ] || continue
+					name=${path##*/}
+					name=${name%.conf}
+					case "$name" in ''|[-.]*|*[!A-Za-z0-9_.-]*) continue;; esac
+					[ "${#name}" -le 15 ] && json_add_string "" "$name"
+				done
+				json_close_array
+				json_dump
 				;;
 			list_instances)
 				do_list_instances

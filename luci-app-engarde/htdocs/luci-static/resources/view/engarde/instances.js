@@ -2,17 +2,22 @@
 'require form';
 'require uci';
 'require view';
+'require rpc';
 'require tools.widgets as widgets';
+
+var listProfiles = rpc.declare({
+	object: 'luci.engarde', method: 'list_profiles', expect: { profiles: [] }
+});
 
 return view.extend({
 	load: function () {
 		return Promise.all([
 			uci.load('engarde'),
-			uci.load('network')
+			uci.load('network'), listProfiles()
 		]);
 	},
 
-	render: function () {
+	render: function (data) {
 		var m, s, o;
 
 		m = new form.Map('engarde', _('Engarde'),
@@ -33,8 +38,16 @@ return view.extend({
 		s.addbtntitle = _('Add instance');
 
 		o = s.option(form.ListValue, 'type', _('Type'));
-		o.value('client', _('Client'));
-		o.value('server', _('Server'));
+		o.value('managed', _('Managed WireGuard profile'));
+		o.default = 'managed';
+		o.value('client', _('Relay client'));
+		o.value('server', _('Relay server'));
+		o.rmempty = false;
+
+		o = s.option(form.ListValue, 'profile', _('WireGuard profile'),
+			_('Install the .conf file under /etc/wireguard. Engarde reads its peers and discovers uplinks automatically.'));
+		data[2].forEach(function (name) { o.value(name, name + '.conf'); });
+		o.depends('type', 'managed');
 		o.rmempty = false;
 
 		o = s.option(form.Flag, 'enabled', _('Enabled'));
@@ -46,18 +59,26 @@ return view.extend({
 		o.optional = true;
 
 		o = s.option(form.Value, 'listen_addr', _('Listen Address'));
+		o.depends('type', 'client');
+		o.depends('type', 'server');
 		o.datatype = 'ipaddr';
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'listen_port', _('Listen Port'));
+		o.depends('type', 'client');
+		o.depends('type', 'server');
 		o.datatype = 'port';
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'dst_addr', _('Destination Address'));
+		o.depends('type', 'client');
+		o.depends('type', 'server');
 		o.datatype = 'host';
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'dst_port', _('Destination Port'));
+		o.depends('type', 'client');
+		o.depends('type', 'server');
 		o.datatype = 'port';
 		o.rmempty = false;
 
@@ -73,6 +94,7 @@ return view.extend({
 		o.multiple = true;
 		o.noaliases = true;
 		o.optional = true;
+		o.depends('type', 'managed');
 		o.depends('type', 'client');
 
 		// Client-only: interface labels
@@ -80,6 +102,7 @@ return view.extend({
 			_('Human-readable labels for network interfaces, shown in the status page and embedded dashboard. ' +
 			  'Format: interface=label (e.g. mv0=Vodafone, mv1=TIM).'));
 		o.optional = true;
+		o.depends('type', 'managed');
 		o.depends('type', 'client');
 		o.placeholder = 'mv0=ISP Name';
 
@@ -89,6 +112,7 @@ return view.extend({
 		o.datatype = 'uinteger';
 		o.default = '30';
 		o.optional = true;
+		o.depends('type', 'managed');
 		o.depends('type', 'server');
 
 		// Web manager settings
@@ -112,7 +136,7 @@ return view.extend({
 
 		// Destination overrides section
 		s = m.section(form.TypedSection, 'dst_override', _('Destination Overrides'),
-			_('Override the destination address for specific network interfaces (client instances only).'));
+			_('Override the destination address for specific network interfaces (managed profiles and relay clients).'));
 		s.addremove = true;
 		s.anonymous = true;
 		s.addbtntitle = _('Add override');
