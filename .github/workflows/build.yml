@@ -111,7 +111,9 @@ jobs:
             mkdir -p "$RUNNER_TEMP/engarde-keys"
             openssl ec -in "$key" -pubout -out "$RUNNER_TEMP/engarde-keys/engarde-build.pem"
             apk=/tmp/sdk/staging_dir/host/bin/apk
-            "$apk" adbsign --allow-untrusted --sign "$key" packages/*.apk
+            for package in packages/*.apk; do
+              "$apk" adbsign --allow-untrusted --sign "$key" "$package"
+            done
             "$apk" --keys-dir "$RUNNER_TEMP/engarde-keys" verify packages/*.apk
             cp "$RUNNER_TEMP/engarde-keys/engarde-build.pem" packages/
           fi
