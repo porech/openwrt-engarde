@@ -10,3 +10,5 @@ LUCI_DEPENDS:=+engarde-client +luci-base
 PKG_LICENSE:=MIT
 
 include $(TOPDIR)/feeds/luci/luci.mk
+
+# call BuildPackage is handled by luci.mk. This marker is used by the SDK feed scanner.
